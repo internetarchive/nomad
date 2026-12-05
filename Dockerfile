@@ -18,6 +18,6 @@ WORKDIR /app
 COPY ci.yml .
 
 WORKDIR /
-COPY build.sh test.sh deploy.sh project.nomad /
+COPY build.sh test.sh deploy.sh project.nomad secrets-sync.nomad /
 
 CMD ["/usr/sbin/caddy", "file-server", "-r=/app"]

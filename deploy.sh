@@ -295,7 +295,6 @@ function main() {
       if [ "$NOMAD_EXIT" = "0" ]; then
         # Periodic/cron jobs register successfully but create no deployment object to monitor
         echo deployed periodic job $NOMAD_VAR_SLUG
-        cleanup_secrets
         return
       fi
     fi
@@ -328,7 +327,6 @@ function main() {
       #   ==> 2023-03-29T17:21:15Z: Error fetching deployment
       if ! grep -F 'Error fetching deployment' check.log; then
         echo deployed to https://$HOSTNAME
-        cleanup_secrets
         return
       fi
     fi
@@ -368,25 +366,50 @@ function setup_secrets() {
   fi
 
   export NOMAD_VAR_HAS_SECRETS='[true]'
-  (
-    if [ "$NOMAD_VAR_NAMESPACE" != "" ]; then
-      export NOMAD_NAMESPACE=$NOMAD_VAR_NAMESPACE
-    fi
-    # project.nomad will use this in the `kv` task via `nomadVar`
-    nomad var put -out=none -force nomad/jobs/$NOMAD_VAR_SLUG "secrets=${SECRETS}"
-  )
+  sync_secrets
 }
 
-function cleanup_secrets() {
-  if [ "$SECRETS" = "" ]; then
-    return
-  fi
-
+function sync_secrets() {
+  # Copy the secrets into the consul kv key [SLUG] before we register the project's job.  Its `http`
+  # task reads that key each time it starts.  deploy.sh only talks to nomad, so a short batch job on
+  # the cluster (secrets-sync.nomad) does the copy, reading the secrets from a nomad var under its
+  # own job name.  Once it finishes, we clear that var (for maximum opsec) and purge the job.
+  local SYNC_JOB="${NOMAD_VAR_SLUG}_secrets-sync"
   (
     if [ "$NOMAD_VAR_NAMESPACE" != "" ]; then
       export NOMAD_NAMESPACE=$NOMAD_VAR_NAMESPACE
     fi
+
+    nomad var put -out=none -force nomad/jobs/$SYNC_JOB "secrets=${SECRETS}"
+
+    sed "s/NOMAD_VAR_SLUG/$NOMAD_VAR_SLUG/" /secrets-sync.nomad >| secrets-sync.hcl
+    STATUS=
+    if nomad run secrets-sync.hcl; then
+      # `nomad run` returns once the job is placed, so wait (up to 5 minutes) for it to finish
+      for _ in $(seq 60); do
+        STATUS=$(nomad job allocs -json $SYNC_JOB |jq -r 'sort_by(.CreateIndex) |last |.ClientStatus // empty' || true)
+        case "$STATUS" in complete|failed|lost) break ;; esac
+        sleep 5
+      done
+    fi
+
+    if [ "$STATUS" != "complete" ]; then
+      nomad alloc logs -stderr -job $SYNC_JOB sync || true
+    fi
+
+    # Clear the secrets and remove the job, whether or not the copy worked
+    nomad var put -out=none -force nomad/jobs/$SYNC_JOB 'secrets=moved-to-consul-kv'
+    # A job version from before secrets-sync.nomad may still have a `kv` task, which copies the var
+    # nomad/jobs/[SLUG] into consul kv.  Keep that var cleared, so it can't copy old secrets.
     nomad var put -out=none -force nomad/jobs/$NOMAD_VAR_SLUG 'secrets=moved-to-consul-kv'
+    nomad job stop -purge -detach $SYNC_JOB >/dev/null || true
+
+    if [ "$STATUS" != "complete" ]; then
+      echo
+      echo "FAIL: could not copy secrets into consul kv (job $SYNC_JOB status: ${STATUS:-unknown})"
+      echo
+      exit 6
+    fi
   )
 }
 
