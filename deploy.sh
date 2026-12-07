@@ -381,6 +381,8 @@ function sync_secrets() {
       export NOMAD_NAMESPACE=$NOMAD_VAR_NAMESPACE
     fi
 
+    trap cleanup_sync EXIT
+
     nomad var put -out=none -force nomad/jobs/$SYNC_JOB "secrets=${SECRETS}"
 
     sed "s/NOMAD_VAR_SLUG/$NOMAD_VAR_SLUG/" /secrets-sync.nomad >| secrets-sync.hcl
@@ -396,22 +398,23 @@ function sync_secrets() {
 
     if [ "$STATUS" != "complete" ]; then
       nomad alloc logs -stderr -job $SYNC_JOB sync || true
-    fi
-
-    # Clear the secrets and remove the job, whether or not the copy worked
-    nomad var put -out=none -force nomad/jobs/$SYNC_JOB 'secrets=moved-to-consul-kv'
-    # A job version from before secrets-sync.nomad may still have a `kv` task, which copies the var
-    # nomad/jobs/[SLUG] into consul kv.  Keep that var cleared, so it can't copy old secrets.
-    nomad var put -out=none -force nomad/jobs/$NOMAD_VAR_SLUG 'secrets=moved-to-consul-kv'
-    nomad job stop -purge -detach $SYNC_JOB >/dev/null || true
-
-    if [ "$STATUS" != "complete" ]; then
       echo
       echo "FAIL: could not copy secrets into consul kv (job $SYNC_JOB status: ${STATUS:-unknown})"
       echo
       exit 6
     fi
   )
+}
+
+function cleanup_sync() {
+  nomad var put -out=none -force nomad/jobs/$SYNC_JOB 'secrets=moved-to-consul-kv' ||
+    echo "WARNING: could not clear nomad var nomad/jobs/$SYNC_JOB, which may still hold the secrets"
+  # A job version from before secrets-sync.nomad may still have a `kv` task, which copies the var
+  # nomad/jobs/[SLUG] into consul kv.  Keep that var cleared, so it can't copy old secrets.
+  nomad var put -out=none -force nomad/jobs/$NOMAD_VAR_SLUG 'secrets=moved-to-consul-kv' ||
+    echo "WARNING: could not clear nomad var nomad/jobs/$NOMAD_VAR_SLUG, which may still hold old secrets"
+  nomad job stop -purge -detach $SYNC_JOB >/dev/null ||
+    echo "WARNING: could not purge job $SYNC_JOB, which stays registered in nomad"
 }
 
 
