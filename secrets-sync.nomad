@@ -21,6 +21,11 @@ job "NOMAD_VAR_SLUG_secrets-sync" {
   namespace   = var.NAMESPACE
   type        = "batch"
 
+  constraint {
+    attribute = "${attr.consul.version}"
+    operator  = "is_set"
+  }
+
   # A new value for each deploy, so nomad starts a new allocation even if this job still exists.
   meta {
     run = uuidv4()
