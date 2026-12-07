@@ -1,4 +1,5 @@
-#!/bin/bash -e
+#!/bin/bash
+set -e
 
 function verbose() {
   if [ "$NOMAD_VAR_VERBOSE" ]; then
