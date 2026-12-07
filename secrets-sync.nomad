@@ -49,8 +49,8 @@ job "NOMAD_VAR_SLUG_secrets-sync" {
       template {
         data        = <<EOF
 #!/bin/bash -e
-if [ ! -s secrets/kv.env ]; then
-  echo "✗ No secrets found in nomad var nomad/jobs/${var.SLUG}_secrets-sync" >&2
+if [ ! -s secrets/kv.env ] || [ "$(cat secrets/kv.env)" = moved-to-consul-kv ]; then
+  echo "✗ No secrets found in nomad var nomad/jobs/${var.SLUG}_secrets-sync (empty, or already cleared by an overlapping deploy)" >&2
   exit 1
 fi
 consul kv put ${var.SLUG} @secrets/kv.env
