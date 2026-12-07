@@ -283,6 +283,8 @@ function main() {
   nomad plan     project.hcl 2>&1 |sed 's/\(password[^ \t]*[ \t]*\).*/\1 ... /' |tee plan.log  ||  echo
   local INDEX=$(grep -E -o -- '-check-index [0-9]+' plan.log |tr -dc 0-9)
 
+  sync_secrets
+
   export JOB_VERSION=
 
   # some clusters sometimes fail to fetch deployment :( -- so let's retry 5x
@@ -367,7 +369,6 @@ function setup_secrets() {
   fi
 
   export NOMAD_VAR_HAS_SECRETS='[true]'
-  sync_secrets
 }
 
 function sync_secrets() {
@@ -377,6 +378,9 @@ function sync_secrets() {
   # own job name.  Once it finishes, we clear that var (for maximum opsec) and purge the job.
   local SYNC_JOB="${NOMAD_VAR_SLUG}_secrets-sync"
   (
+    { set +x; } 2>/dev/null
+    if [ "$SECRETS" = "" ]; then exit 0; fi
+
     if [ "$NOMAD_VAR_NAMESPACE" != "" ]; then
       export NOMAD_NAMESPACE=$NOMAD_VAR_NAMESPACE
     fi
