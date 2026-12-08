@@ -206,7 +206,7 @@ Example `job.nomad` file contents, to run the deploy every hour at 15m past the 
 type = "batch"
 periodic {
     cron = "15 * * * * *"
-    prohibit_overlap = false  # must be false cause of kv env vars task
+    prohibit_overlap = true
 }
 ```
 
@@ -370,6 +370,8 @@ wget -qO- 'http://127.0.0.1:8500/v1/catalog/services' |jq .
 In your project/repo Settings, set CI/CD environment variables starting with `NOMAD_SECRET_`, marked `Masked` but _not_ `Protected`, eg:
 ![Secrets](img/secrets.jpg)
 and they will show up in your running container as environment variables, named with the lead `NOMAD_SECRET_` removed.  Thus, you can get `DATABASE_URL` (etc.) set in your running container - but not have it anywhere else in your docker image and not printed/shown during CI/CD pipeline phase logging.
+
+Before each deploy, `deploy.sh` copies your secrets into a consul kv key named after your job.  A short batch job named `[your job]_secrets-sync` does the copy, and is removed once it finishes, so you may see it briefly in the nomad UI.  Your container reads the key each time it starts, so a changed secret reaches it after your next deploy.
 
 
 ## Persistent Volumes
