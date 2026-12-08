@@ -282,6 +282,12 @@ function main() {
   nomad validate project.hcl
   nomad plan     project.hcl 2>&1 |sed 's/\(password[^ \t]*[ \t]*\).*/\1 ... /' |tee plan.log  ||  echo
   local INDEX=$(grep -E -o -- '-check-index [0-9]+' plan.log |tr -dc 0-9)
+  if [ "$INDEX" = "" ]; then
+    echo
+    echo "FAIL: nomad plan failed, so its output has no -check-index"
+    echo
+    exit 7
+  fi
 
   sync_secrets
 
