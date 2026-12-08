@@ -72,8 +72,7 @@ EOF
       }
 
       resources {
-        cpu    = 100
-        memory = 64
+        cpu = 100
       }
     }
   }
