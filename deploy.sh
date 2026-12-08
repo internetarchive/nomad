@@ -400,7 +400,12 @@ function sync_secrets() {
     if nomad run secrets-sync.hcl; then
       # `nomad run` returns once the job is placed, so wait (up to 5 minutes) for it to finish
       for _ in $(seq 60); do
-        STATUS=$(nomad job allocs -json $SYNC_JOB |jq -r 'sort_by(.CreateIndex) |last |.ClientStatus // empty' || true)
+        STATUS=$(nomad job allocs -json $SYNC_JOB 2>allocs.err |jq -r 'sort_by(.CreateIndex) |last |.ClientStatus // empty' || true)
+        cat allocs.err >&2
+        if grep -qF "No job(s) with prefix or ID \"$SYNC_JOB\" found" allocs.err; then
+          STATUS="disappeared, probably purged by an overlapping deploy of the same branch"
+          break
+        fi
         case "$STATUS" in complete|failed|lost) break ;; esac
         sleep 5
       done
