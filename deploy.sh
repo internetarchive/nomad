@@ -391,7 +391,7 @@ function sync_secrets() {
       export NOMAD_NAMESPACE=$NOMAD_VAR_NAMESPACE
     fi
 
-    trap cleanup_sync EXIT
+    trap 'cleanup_sync $?' EXIT
 
     printf '%s' "$SECRETS" | nomad var put -out=none -force nomad/jobs/$SYNC_JOB secrets=-
 
@@ -422,14 +422,20 @@ function sync_secrets() {
 }
 
 function cleanup_sync() {
-  nomad var put -out=none -force nomad/jobs/$SYNC_JOB 'secrets=moved-to-consul-kv' ||
-    echo "WARNING: could not clear nomad var nomad/jobs/$SYNC_JOB, which may still hold the secrets"
+  local EXIT_STATUS=$1 SECRETS_LEFT=
+  if ! nomad var put -out=none -force nomad/jobs/$SYNC_JOB 'secrets=moved-to-consul-kv'; then
+    SECRETS_LEFT=1
+    echo
+    echo "FAIL: could not clear nomad var nomad/jobs/$SYNC_JOB, which may still hold the secrets (rerunning the deploy clears it)"
+    echo
+  fi
   # A job version from before secrets-sync.nomad may still have a `kv` task, which copies the var
   # nomad/jobs/[SLUG] into consul kv.  Keep that var cleared, so it can't copy old secrets.
   nomad var put -out=none -force nomad/jobs/$NOMAD_VAR_SLUG 'secrets=moved-to-consul-kv' ||
     echo "WARNING: could not clear nomad var nomad/jobs/$NOMAD_VAR_SLUG, which may still hold old secrets"
   nomad job stop -purge -detach $SYNC_JOB >/dev/null ||
     echo "WARNING: could not purge job $SYNC_JOB, which stays registered in nomad"
+  if [ "$SECRETS_LEFT" ] && [ "$EXIT_STATUS" = 0 ]; then exit 8; fi
 }
 
 
