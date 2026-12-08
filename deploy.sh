@@ -393,7 +393,7 @@ function sync_secrets() {
 
     trap cleanup_sync EXIT
 
-    nomad var put -out=none -force nomad/jobs/$SYNC_JOB "secrets=${SECRETS}"
+    printf '%s' "$SECRETS" | nomad var put -out=none -force nomad/jobs/$SYNC_JOB secrets=-
 
     sed "s/NOMAD_VAR_SLUG/$NOMAD_VAR_SLUG/" /secrets-sync.nomad >| secrets-sync.hcl
     STATUS=
