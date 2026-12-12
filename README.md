@@ -206,7 +206,7 @@ Example `job.nomad` file contents, to run the deploy every hour at 15m past the 
 type = "batch"
 periodic {
     cron = "15 * * * * *"
-    prohibit_overlap = false  # must be false cause of kv env vars task
+    prohibit_overlap = true
 }
 ```
 
