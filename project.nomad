@@ -354,10 +354,10 @@ CI_COMMIT_SHA=${var.CI_COMMIT_SHA}
       dynamic "template" {
         for_each = var.HAS_SECRETS
         content {
-          # Secrets get stored in consul kv store, with the key [SLUG], when your project has set a
-          # CI/CD variable like NOMAD_SECRET_[SOMETHING].
-          # Setup the nomad job to dynamically pull secrets just before the container starts -
-          # and insert them into the running container as environment variables.
+          # When your project sets CI/CD variables like NOMAD_SECRET_[SOMETHING], deploy.sh copies
+          # them into the consul kv key [SLUG] before it registers this job.
+          # Read that key just before the container starts, and insert the secrets into the running
+          # container as environment variables.
           change_mode = "noop"
           destination = "secrets/kv.env"
           env         = true
@@ -365,48 +365,6 @@ CI_COMMIT_SHA=${var.CI_COMMIT_SHA}
         }
       }
     } # end task "http"
-
-    dynamic "task" {
-      for_each = var.HAS_SECRETS
-      labels = [ "kv" ]
-      content {
-        # deploy.sh previously did `nomad var put nomad/jobs/${var.SLUG} ..`
-        # So now copy that value over to `consul kv put`
-        # and after we deploy, deploy.sh can (effectively) clear the `nomad var` (for maximum opsec)
-        driver = "raw_exec"
-        lifecycle {
-          hook    = "prestart"
-          sidecar = false
-        }
-
-        template {
-          data = <<EOF
-#!/bin/bash -e
-{{- with nomadVar "nomad/jobs/${var.SLUG}" }}
-  {{- $secrets := index . "secrets" }}
-  {{- if eq (printf "%s" $secrets | trimSpace) "moved-to-consul-kv" }}
-    echo "ℹ Nomad var was cleared - our deploy will use existing consul kv value"
-  {{- else }}
-    cat <<EOFCONSUL | consul kv put ${var.SLUG} -
-{{ .secrets }}
-EOFCONSUL
-    echo "✓ Synced secrets to consul kv"
-  {{- end }}
-{{- else }}
-  echo "ℹ Nomad var not found - using existing consul kv value (or setting empty if missing, too)"
-  consul kv put -cas -modify-index=0 ${var.SLUG} '' || echo 'moving on..'
-{{- end }}
-EOF
-          destination = "local/sync.sh"
-          perms       = "755"
-        }
-
-        config {
-          command = "/bin/bash"
-          args    = ["local/sync.sh"]
-        }
-      }
-    } # end task "kv"
 
     # GROUP.NOMAD--INSERTS-HERE
   } # end group

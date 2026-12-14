@@ -1,4 +1,5 @@
-#!/bin/bash -e
+#!/bin/bash
+set -e
 
 function verbose() {
   if [ "$NOMAD_VAR_VERBOSE" ]; then
@@ -281,6 +282,14 @@ function main() {
   nomad validate project.hcl
   nomad plan     project.hcl 2>&1 |sed 's/\(password[^ \t]*[ \t]*\).*/\1 ... /' |tee plan.log  ||  echo
   local INDEX=$(grep -E -o -- '-check-index [0-9]+' plan.log |tr -dc 0-9)
+  if [ "$INDEX" = "" ]; then
+    echo
+    echo "FAIL: nomad plan failed, so its output has no -check-index"
+    echo
+    exit 7
+  fi
+
+  sync_secrets
 
   export JOB_VERSION=
 
@@ -295,7 +304,6 @@ function main() {
       if [ "$NOMAD_EXIT" = "0" ]; then
         # Periodic/cron jobs register successfully but create no deployment object to monitor
         echo deployed periodic job $NOMAD_VAR_SLUG
-        cleanup_secrets
         return
       fi
     fi
@@ -328,7 +336,6 @@ function main() {
       #   ==> 2023-03-29T17:21:15Z: Error fetching deployment
       if ! grep -F 'Error fetching deployment' check.log; then
         echo deployed to https://$HOSTNAME
-        cleanup_secrets
         return
       fi
     fi
@@ -368,26 +375,67 @@ function setup_secrets() {
   fi
 
   export NOMAD_VAR_HAS_SECRETS='[true]'
+}
+
+function sync_secrets() {
+  # Copy the secrets into the consul kv key [SLUG] before we register the project's job.  Its `http`
+  # task reads that key each time it starts.  deploy.sh only talks to nomad, so a short batch job on
+  # the cluster (secrets-sync.nomad) does the copy, reading the secrets from a nomad var under its
+  # own job name.  Once it finishes, we clear that var (for maximum opsec) and purge the job.
+  local SYNC_JOB="${NOMAD_VAR_SLUG}_secrets-sync"
   (
+    { set +x; } 2>/dev/null
+    if [ "$SECRETS" = "" ]; then exit 0; fi
+
     if [ "$NOMAD_VAR_NAMESPACE" != "" ]; then
       export NOMAD_NAMESPACE=$NOMAD_VAR_NAMESPACE
     fi
-    # project.nomad will use this in the `kv` task via `nomadVar`
-    nomad var put -out=none -force nomad/jobs/$NOMAD_VAR_SLUG "secrets=${SECRETS}"
+
+    trap 'cleanup_sync $?' EXIT
+
+    printf '%s' "$SECRETS" | nomad var put -out=none -force nomad/jobs/$SYNC_JOB secrets=-
+
+    sed "s/NOMAD_VAR_SLUG/$NOMAD_VAR_SLUG/" /secrets-sync.nomad >| secrets-sync.hcl
+    STATUS=
+    if nomad run secrets-sync.hcl; then
+      # `nomad run` returns once the job is placed, so wait (up to 5 minutes) for it to finish
+      for _ in $(seq 60); do
+        STATUS=$(nomad job allocs -json $SYNC_JOB 2>allocs.err |jq -r 'sort_by(.CreateIndex) |last |.ClientStatus // empty' || true)
+        cat allocs.err >&2
+        if grep -qF "No job(s) with prefix or ID \"$SYNC_JOB\" found" allocs.err; then
+          STATUS="disappeared, probably purged by an overlapping deploy of the same branch"
+          break
+        fi
+        case "$STATUS" in complete|failed|lost) break ;; esac
+        sleep 5
+      done
+    fi
+
+    if [ "$STATUS" != "complete" ]; then
+      nomad alloc logs -stderr -job $SYNC_JOB sync || true
+      echo
+      echo "FAIL: could not copy secrets into consul kv (job $SYNC_JOB status: ${STATUS:-unknown})"
+      echo
+      exit 6
+    fi
   )
 }
 
-function cleanup_secrets() {
-  if [ "$SECRETS" = "" ]; then
-    return
+function cleanup_sync() {
+  local EXIT_STATUS=$1 SECRETS_LEFT=
+  if ! nomad var put -out=none -force nomad/jobs/$SYNC_JOB 'secrets=moved-to-consul-kv'; then
+    SECRETS_LEFT=1
+    echo
+    echo "FAIL: could not clear nomad var nomad/jobs/$SYNC_JOB, which may still hold the secrets (rerunning the deploy clears it)"
+    echo
   fi
-
-  (
-    if [ "$NOMAD_VAR_NAMESPACE" != "" ]; then
-      export NOMAD_NAMESPACE=$NOMAD_VAR_NAMESPACE
-    fi
-    nomad var put -out=none -force nomad/jobs/$NOMAD_VAR_SLUG 'secrets=moved-to-consul-kv'
-  )
+  # A job version from before secrets-sync.nomad may still have a `kv` task, which copies the var
+  # nomad/jobs/[SLUG] into consul kv.  Keep that var cleared, so it can't copy old secrets.
+  nomad var put -out=none -force nomad/jobs/$NOMAD_VAR_SLUG 'secrets=moved-to-consul-kv' ||
+    echo "WARNING: could not clear nomad var nomad/jobs/$NOMAD_VAR_SLUG, which may still hold old secrets"
+  nomad job stop -purge -detach $SYNC_JOB >/dev/null ||
+    echo "WARNING: could not purge job $SYNC_JOB, which stays registered in nomad"
+  if [ "$SECRETS_LEFT" ] && [ "$EXIT_STATUS" = 0 ]; then exit 8; fi
 }
 
 
