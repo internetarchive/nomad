@@ -371,9 +371,9 @@ CI_COMMIT_SHA=${var.CI_COMMIT_SHA}
       labels = [ "kv" ]
       content {
         # deploy.sh previously did `nomad var put nomad/jobs/${var.SLUG} ..`
-        # So now copy that value over to `consul kv put`
+        # So now copy that value over to consul kv
         # and after we deploy, deploy.sh can (effectively) clear the `nomad var` (for maximum opsec)
-        driver = "raw_exec"
+        driver = "docker"
         lifecycle {
           hook    = "prestart"
           sidecar = false
@@ -381,29 +381,40 @@ CI_COMMIT_SHA=${var.CI_COMMIT_SHA}
 
         template {
           data = <<EOF
-#!/bin/bash -e
-{{- with nomadVar "nomad/jobs/${var.SLUG}" }}
-  {{- $secrets := index . "secrets" }}
-  {{- if eq (printf "%s" $secrets | trimSpace) "moved-to-consul-kv" }}
-    echo "ℹ Nomad var was cleared - our deploy will use existing consul kv value"
-  {{- else }}
-    cat <<EOFCONSUL | consul kv put ${var.SLUG} -
-{{ .secrets }}
-EOFCONSUL
-    echo "✓ Synced secrets to consul kv"
-  {{- end }}
-{{- else }}
-  echo "ℹ Nomad var not found - using existing consul kv value (or setting empty if missing, too)"
-  consul kv put -cas -modify-index=0 ${var.SLUG} '' || echo 'moving on..'
-{{- end }}
+{{ with nomadVar "nomad/jobs/${var.SLUG}" }}{{ .secrets }}{{ end }}
 EOF
-          destination = "local/sync.sh"
-          perms       = "755"
+          destination = "secrets/kv.txt"
+          change_mode = "noop"
+        }
+
+        env {
+          NO_PROXY = "localhost"
+          no_proxy = "localhost"
         }
 
         config {
-          command = "/bin/bash"
-          args    = ["local/sync.sh"]
+          image = "ghcr.io/internetarchive/nomad:main"
+          image_pull_timeout = "20m"
+          # consul only listens on the VM's localhost
+          network_mode = "host"
+          command = "deno"
+          args = ["eval", <<EOF
+const secrets = await Deno.readTextFile("/secrets/kv.txt");
+if (secrets.trim() === "moved-to-consul-kv") {
+  console.log("ℹ Nomad var was cleared - our deploy will use existing consul kv value");
+} else {
+  const url = "http://localhost:8500/v1/kv/${var.SLUG}";
+  const ret = await fetch(url, { method: "PUT", body: secrets });
+  const txt = (await ret.text()).trim();
+  if (!ret.ok || txt !== "true") {
+    // dont log the reply, in case it ever quotes back what we sent
+    console.error("consul kv put failed, status:", ret.status);
+    Deno.exit(1);
+  }
+  console.log("✓ Synced secrets to consul kv");
+}
+EOF
+          ]
         }
       }
     } # end task "kv"

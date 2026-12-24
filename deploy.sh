@@ -295,7 +295,6 @@ function main() {
       if [ "$NOMAD_EXIT" = "0" ]; then
         # Periodic/cron jobs register successfully but create no deployment object to monitor
         echo deployed periodic job $NOMAD_VAR_SLUG
-        cleanup_secrets
         return
       fi
     fi
@@ -328,7 +327,6 @@ function main() {
       #   ==> 2023-03-29T17:21:15Z: Error fetching deployment
       if ! grep -F 'Error fetching deployment' check.log; then
         echo deployed to https://$HOSTNAME
-        cleanup_secrets
         return
       fi
     fi
@@ -360,7 +358,17 @@ function setup_secrets() {
     #   NOMAD_SECRETS='{ "A":"888", "B":"999" }'
     # would become string:
     #   A='888'\nB='999'\n
-    SECRETS=$(deno eval 'for (const [k,v] of Object.entries(JSON.parse((Deno.env.get("NOMAD_SECRETS"))))) console.log(`${k}='"'"'${v}'"'"'`)')
+    # NOTE: we catch JSON errors because the normal error message can include part of a secret.
+    SECRETS=$(deno eval '
+      let secrets
+      try {
+        secrets = JSON.parse(Deno.env.get("NOMAD_SECRETS"))
+      } catch {
+        console.error("FAIL: NOMAD_SECRETS is not valid JSON")
+        Deno.exit(1)
+      }
+      for (const [k,v] of Object.entries(secrets)) console.log(`${k}='"'"'${v}'"'"'`)
+    ')
   fi
 
   if [ "$SECRETS" = "" ]; then
@@ -368,6 +376,8 @@ function setup_secrets() {
   fi
 
   export NOMAD_VAR_HAS_SECRETS='[true]'
+  # clear the `nomad var` when this script ends, whether or not the deploy worked
+  trap cleanup_secrets EXIT
   (
     if [ "$NOMAD_VAR_NAMESPACE" != "" ]; then
       export NOMAD_NAMESPACE=$NOMAD_VAR_NAMESPACE
@@ -378,16 +388,14 @@ function setup_secrets() {
 }
 
 function cleanup_secrets() {
-  if [ "$SECRETS" = "" ]; then
-    return
-  fi
-
+  # NOTE: only gets called if there were secrets.
+  # NOTE: `set -x` is on by now, so dont use $SECRETS here.
   (
     if [ "$NOMAD_VAR_NAMESPACE" != "" ]; then
       export NOMAD_NAMESPACE=$NOMAD_VAR_NAMESPACE
     fi
     nomad var put -out=none -force nomad/jobs/$NOMAD_VAR_SLUG 'secrets=moved-to-consul-kv'
-  )
+  ) || echo "WARNING: unable to clear secrets from nomad var nomad/jobs/$NOMAD_VAR_SLUG"
 }
 
 
