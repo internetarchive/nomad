@@ -394,31 +394,28 @@ EOF
         }
 
         config {
-          image = "ghcr.io/internetarchive/nomad:main"
+          # tiny alpine image, w/ `sh`, `base64` and `curl`
+          image = "docker.io/curlimages/curl:8.24.0"
           image_pull_timeout = "20m"
           # consul only listens on the VM's localhost
           network_mode = "host"
-          command = "deno"
-          args = ["eval", <<EOF
-const base64 = Deno.env.get("KV_SECRETS");
-if (!base64) {
-  console.error("KV_SECRETS env var is missing or empty");
-  Deno.exit(1);
-}
-const secrets = new TextDecoder().decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
-if (secrets.trim() === "moved-to-consul-kv") {
-  console.log("ℹ Nomad var was cleared - our deploy will use existing consul kv value");
-} else {
-  const url = "http://localhost:8500/v1/kv/${var.SLUG}";
-  const ret = await fetch(url, { method: "PUT", body: secrets });
-  const txt = (await ret.text()).trim();
-  if (!ret.ok || txt !== "true") {
-    // dont log the reply, in case it ever quotes back what we sent
-    console.error("consul kv put failed, status:", ret.status);
-    Deno.exit(1);
-  }
-  console.log("✓ Synced secrets to consul kv");
-}
+          command = "sh"
+          args = ["-euc", <<EOF
+if [ "$KV_SECRETS" = "" ]; then
+  echo "KV_SECRETS env var is empty"
+  exit 1
+fi
+if [ "$(echo "$KV_SECRETS" |base64 -d)" = "moved-to-consul-kv" ]; then
+  echo "ℹ Nomad var was cleared - our deploy will use existing consul kv value"
+  exit 0
+fi
+REPLY=$(echo "$KV_SECRETS" |base64 -d |curl -sS -X PUT --data-binary @- "http://localhost:8500/v1/kv/${var.SLUG}")
+if [ "$REPLY" != "true" ]; then
+  # dont log the reply, in case it ever quotes back what we sent
+  echo "consul kv put failed"
+  exit 1
+fi
+echo "✓ Synced secrets to consul kv"
 EOF
           ]
         }
