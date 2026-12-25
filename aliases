@@ -399,3 +399,7 @@ function nom-hello-world() {
     echo
   done
 }
+
+function nom-trouble() {
+  curl -sH "X-Nomad-Token: ${NOMAD_TOKEN?}" "${NOMAD_ADDR?}/v1/jobs?namespace=*" |jq .|egrep '"Name":|"Status":'|grep -B1 Status|grep -v '"running"'|grep -B1 '"Status"'
+}
