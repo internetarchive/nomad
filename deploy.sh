@@ -286,10 +286,26 @@ function main() {
 
   # some clusters sometimes fail to fetch deployment :( -- so let's retry 5x
   RETRY_NUMBER=5
+  DEPLOYMENT=
   for RETRIES in $(seq 1 $RETRY_NUMBER); do
     set -o pipefail
-    nomad run -check-index $INDEX project.hcl 2>&1 |tee check.log
-    NOMAD_EXIT=$?
+    # NOTE: the `|| NOMAD_EXIT=$?` parts keep `bash -e` from exiting this script right here
+    NOMAD_EXIT=0
+    if [ ! $DEPLOYMENT ]; then
+      nomad run -check-index $INDEX project.hcl 2>&1 |tee check.log  ||  NOMAD_EXIT=$?
+      DEPLOYMENT=$(grep -oE 'Monitoring deployment "[^"]+"' check.log |cut -f2 -d'"' |head -1  ||  true)
+    else
+      # The job was already submitted (so dont submit again) - go back to watching its deployment.
+      nomad deployment status -monitor $DEPLOYMENT 2>&1 |tee check.log  ||  NOMAD_EXIT=$?
+    fi
+
+    # A server that is slightly behind the others can say it doesnt know our new deployment yet, eg:
+    #   ==> 2023-03-29T17:21:15Z: Error fetching deployment: .. 404 (deployment not found)
+    if [ $DEPLOYMENT ]  &&  grep -qE 'Error (fetching|retrieving) deployment|matched no deployments' check.log; then
+      echo retrying..
+      sleep 10
+      continue
+    fi
 
     if [ "$NOMAD_VAR_IS_BATCH" ]; then
       if [ "$NOMAD_EXIT" = "0" ]; then
@@ -308,32 +324,37 @@ function main() {
 
     export JOB_VERSION_LAST=$(grep -oE '^Job Version[ ]*=[ ]*[0-9]*' check.log |rev |cut -f1 -d' ' |rev |tail -1)
 
-    if [ "$NOMAD_EXIT" = "0" ]; then
-      if grep -E '^Status[ ]*=[ ]*failed' check.log; then
-        echo
-        echo "FAIL: likely deploy was repeatedly unhealthy, unable to roll back, and ended up failing"
-        echo
-        exit 3
-      fi
-
-      if [ "$JOB_VERSION" != "$JOB_VERSION_LAST" ]; then
-        echo
-        echo "FAIL: likely deploy was repeatedly unhealthy and auto rolled back to a prior 'known good' deploy"
-        echo
-        exit 4
-      fi
-
-      # This particular fail case output doesnt seem to exit non-zero -- so we have to check for it
-      #   ==> 2023-03-29T17:21:15Z: Error fetching deployment
-      if ! grep -F 'Error fetching deployment' check.log; then
-        echo deployed to https://$HOSTNAME
-        return
-      fi
+    if grep -E '^Status[ ]*=[ ]*failed' check.log; then
+      echo
+      echo "FAIL: likely deploy was repeatedly unhealthy, unable to roll back, and ended up failing"
+      echo
+      exit 3
     fi
 
-    echo retrying..
-    sleep 10
-    continue
+    if [ "$JOB_VERSION" != "$JOB_VERSION_LAST" ]; then
+      echo
+      echo "FAIL: likely deploy was repeatedly unhealthy and auto rolled back to a prior 'known good' deploy"
+      echo
+      exit 4
+    fi
+
+    if [ "$NOMAD_EXIT" != "0" ]; then
+      echo
+      echo "FAIL: nomad was unable to run the job, or its deployment did not finish"
+      echo
+      exit $NOMAD_EXIT
+    fi
+
+    # `nomad deployment status` exits 0 even when a deployment got cancelled, etc. so double check
+    if [ $DEPLOYMENT ]  &&  ! grep -qE '^Status[ ]*=[ ]*successful' check.log; then
+      echo
+      echo "FAIL: deployment did not end up successful"
+      echo
+      exit 6
+    fi
+
+    echo deployed to https://$HOSTNAME
+    return
   done
 
   echo
