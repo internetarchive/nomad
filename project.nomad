@@ -381,9 +381,10 @@ CI_COMMIT_SHA=${var.CI_COMMIT_SHA}
 
         template {
           data = <<EOF
-{{ with nomadVar "nomad/jobs/${var.SLUG}" }}{{ .secrets }}{{ end }}
+{{ with nomadVar "nomad/jobs/${var.SLUG}" }}KV_SECRETS={{ printf "%s" .secrets | base64Encode }}{{ end }}
 EOF
-          destination = "secrets/kv.txt"
+          destination = "secrets/kv.env"
+          env         = true
           change_mode = "noop"
         }
 
@@ -399,7 +400,12 @@ EOF
           network_mode = "host"
           command = "deno"
           args = ["eval", <<EOF
-const secrets = await Deno.readTextFile("/secrets/kv.txt");
+const base64 = Deno.env.get("KV_SECRETS");
+if (!base64) {
+  console.error("KV_SECRETS env var is missing or empty");
+  Deno.exit(1);
+}
+const secrets = new TextDecoder().decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
 if (secrets.trim() === "moved-to-consul-kv") {
   console.log("ℹ Nomad var was cleared - our deploy will use existing consul kv value");
 } else {
